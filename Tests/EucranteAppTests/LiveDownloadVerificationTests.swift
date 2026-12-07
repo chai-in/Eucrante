@@ -102,7 +102,9 @@ final class LiveDownloadVerificationTests: XCTestCase {
       XCTAssertNotNil(result.media.output.audioCodec)
     } else {
       XCTAssertNotNil(result.media.output.videoCodec)
-      if request.preferences.downloadMode != .mute {
+      if job.preset == .custom && request.preferences.downloadMode == .mute {
+        XCTAssertNil(result.media.output.audioCodec)
+      } else {
         XCTAssertNotNil(result.media.output.audioCodec)
       }
     }

@@ -55,7 +55,12 @@ final class AccessibilityWindow {
     window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 840, height: 650),
       styleMask: [.titled], backing: .buffered, defer: false)
-    window.contentView = NSHostingView(rootView: view.environment(\.accessibilityEnabled, true))
+    window.contentView = NSHostingView(
+      rootView:
+        view
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .environment(\.accessibilityEnabled, true))
   }
 
   func captureAppearances(named name: String) throws {

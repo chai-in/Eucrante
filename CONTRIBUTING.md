@@ -21,6 +21,7 @@ Requirements:
 Run the native app checks locally on macOS:
 
 ```sh
+./Scripts/install-local-tools.sh
 swift format lint --strict --recursive Sources Tests Package.swift Scripts/render-app-icon.swift Scripts/render-dmg-background.swift
 ./Scripts/check-coverage.sh 92 83
 swift build -Xswiftc -warnings-as-errors
