@@ -8,9 +8,11 @@ Snapshot: 17 November 2026. “Implemented in source” means code and supportin
 - [ ] Verify the original silent/wrong-duration M4A case using an available permitted fixture. `AudioContainerRepair` and output audio decoding are implemented; the exact original case has no recovered completion reply.
 - [ ] Complete native validation and capture UI/assistive verification for the picker, trim handles, zoom/pan, approximate thumbnails, selection playback and site reconnect states. Preserve the intentional distinction between preview quality and saved quality.
 - [ ] Bring meaningful native coverage to the existing floors: core measured 87.05% against 92%; app measured 74.91% against 83%. Ordinary tests/build/format/core checks pass. Do not lower the thresholds; see [VALIDATION.md](VALIDATION.md).
-- [ ] Compare the preserved source against `codex/resource-optimization` (`1f719942e565cec1b04bee4b7cf97bf0ca2eb871`). Some work overlaps the local snapshot; do not blindly cherry-pick duplicate changes.
-- [ ] Review `licensing/gpl-3` (`27f442552d8bc508d14fab0aa5a20a0dd7367489`) as a separate pending branch. This migration retains the current main/source licensing and does not decide that proposal.
-- [ ] Review the Harbor release integration against the existing release/repository documentation. The preserved workflow is tag/manual-triggered; no release has been run here. Existing repository notes say GitHub Actions workflows are not used, so reconcile that documentation with the new integration before enabling it.
+- [x] Compare the preserved source at `da23a96` with `codex/resource-optimization` (`1f719942`). Of the 68 paths the optimization changed from their common base (`efc5d66`), 13 match the preserved snapshot exactly, 41 contain different changes, five retain the base version and nine are absent under their original paths. The optimization's onedir downloader packaging, packaging tests and measurement scripts warrant separate evaluation. The migration uses site-specific sessions in place of the two YouTube-specific files. No cherry-pick was applied.
+- [x] Review `licensing/gpl-3` (`27f44255`) separately. It proposes GPL-3.0-only for original code and documentation, retains the historical Apache license, and changes bundled notices, packaging checks and public licensing text. Adoption remains a separate maintainer decision.
+- [x] Reconcile the [repository](../REPOSITORY.md) and [release](../RELEASING.md) documentation with the preserved Harbor workflow's triggers, outputs and draft behavior.
+- [x] Reconcile the vendored Harbor SDK with committed upstream sources and regenerate its lock. The 19 file hashes and snapshot digest match the original SDK.
+- [ ] Validate Harbor packaging on Apple silicon. Verify the required Eucrante DMG, checksums, provenance and clean-machine checks before a public binary release.
 
 ## Existing implementation to retain
 

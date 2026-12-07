@@ -65,6 +65,8 @@ shasum -a 256 -c Eucrante-0.1.0-1-macOS-arm64.dmg.sha256
 
 ## Distribution policy
 
+The [Harbor Release workflow](../.github/workflows/harbor-release.yml) prepares a Harbor ZIP, release record, checksums and provenance for an existing tag. A tag push prepares preview assets. A manual dispatch can also create a draft if requested. The workflow does not package Eucrante's required DMG or run native coverage and clean-machine acceptance. Complete those steps through the release process in this document.
+
 GitHub Releases is Eucrante's canonical distribution channel. No tagged release exists yet. With the maintainer's current free Apple developer account, a binary release must use the unnotarized preview path above. It must never imply Apple verification or normal Gatekeeper acceptance.
 
 Users install an unnotarized preview by dragging Eucrante to Applications, trying to open it once, then choosing **System Settings > Privacy & Security > Open Anyway** and confirming **Open**. Never tell users to disable Gatekeeper or remove quarantine attributes from the app.

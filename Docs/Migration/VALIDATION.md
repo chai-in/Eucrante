@@ -31,3 +31,13 @@ The required `./Scripts/check-coverage.sh 92 83` gate failed for the preserved d
 The script stops at the first failing target; both values above were also read from the generated report. Thresholds were not changed. Keep this migration PR as a draft until the required coverage and the remaining validation are addressed.
 
 No helper installation/release bundle build (`make app`), live provider/session checks, visual or assistive-technology review, clean-machine first launch, release signing/notarization, production deployment or actual Linux execution is claimed. Historical scan benchmark results are retained as historical evidence.
+
+## Linux verification on 7 December 2026
+
+Tested the preserved source at `da23a96` in a fresh x86_64 Linux checkout with Node 26.14.0 and npm 12.2.3.
+
+- `node --test Tests/Browser/PagePicker.test.mjs` passed all three tests, with zero skips.
+- `npm run build` built the fingerprinted site and passed link, asset hash, cache and initial-resource budget checks (54,533 bytes before HTTP compression).
+- `python3 HarborIntegration/embed.py --verify-sdk` verified the vendored file set and hashes. The original lock recorded a dirty upstream checkout. All 19 SDK files, including the package manifest and notice, matched the corresponding files in [Harbor commit 436513d](https://github.com/chai-in/harbor/commit/436513d7586f8e61e5af12a94128432d0e37e3d4). Regenerating the lock from that commit reproduced the original snapshot digest. Native packaging still needs validation.
+
+The designated migration destination is still pending. The coverage figures above remain the latest native measurements.
