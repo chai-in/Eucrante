@@ -75,6 +75,52 @@ final class PagePickerTests: XCTestCase {
     await model.stop()
   }
 
+  func testPickerOffersReconnectAndOpensVerifiedItemForEditing() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let suite = "eucrante.picker.\(UUID())"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer {
+      defaults.removePersistentDomain(forName: suite)
+      try? FileManager.default.removeItem(at: root)
+    }
+    let inspector = PageInspector()
+    let destination = root.appendingPathComponent("output")
+    try SecureCredentialFile.prepareDirectory(destination)
+    defaults.set(
+      try OutputFolderBookmark.create(for: destination), forKey: "downloads.output-bookmark.v1")
+    let model = AppModel(
+      defaults: defaults, localAcquirer: FixtureAcquirer(), localPreviewer: inspector,
+      siteSessionStore: PageSession(),
+      jobStore: JobStore(fileURL: root.appendingPathComponent("jobs.json")))
+    model.showingPagePicker = true
+    model.pagePicker.load(try selection(["available", "login", "bad"]))
+    try await waitFor { !model.pagePicker.running }
+    let picker = AccessibilityWindow(PagePickerView(model: model, picker: model.pagePicker))
+    let reconnect = try picker.control("Reconnect example.com")
+    try picker.captureAppearances(named: "picker")
+    XCTAssertTrue(reconnect.accessibilityPerformPress?() == true)
+    XCTAssertTrue(model.showingSiteSignIn)
+    XCTAssertEqual(model.signInSource.lastPathComponent, "login")
+    let sheet = AccessibilityWindow(SiteSignInView(model: model))
+    try sheet.captureAppearances(named: "reconnect")
+    XCTAssertTrue(try sheet.control("Done & Recheck").accessibilityPerformPress?() == true)
+    try await waitFor { model.showingPagePicker && !model.pagePicker.running }
+    XCTAssertTrue(try picker.control("Show unavailable").accessibilityPerformPress?() == true)
+    XCTAssertTrue(try picker.control("Retry Unavailable").accessibilityPerformPress?() == true)
+    try await waitFor { !model.pagePicker.running }
+    XCTAssertEqual(model.jobs.count, 0)
+    let row = try XCTUnwrap(model.pagePicker.rows.first)
+    XCTAssertEqual(row.preview?.metadata.title, "available")
+    let button = try XCTUnwrap(
+      picker.find {
+        $0.accessibilityHelp?()?.components(separatedBy: "\n").first == row.item.url.absoluteString
+      })
+    XCTAssertTrue(button.accessibilityPerformPress?() == true)
+    XCTAssertFalse(model.showingPagePicker)
+    XCTAssertEqual(model.sourceText, row.item.url.absoluteString)
+    XCTAssertEqual(model.jobs.count, 0)
+  }
+
   private func selection(_ paths: [String]) throws -> PageMediaSelection {
     let object: [String: Any] = [
       "page": "https://example.com", "title": "Page", "truncated": false,
@@ -109,6 +155,7 @@ private actor PageInspector: LocalMediaPreviewing {
     maximum = max(maximum, active)
     defer { active -= 1 }
     try await Task.sleep(for: .milliseconds(60))
+    if sourceURL.lastPathComponent == "login" { throw LocalAcquisitionError.authenticationRequired }
     if sourceURL.lastPathComponent == "bad" { throw LocalAcquisitionError.formatUnavailable }
     return MediaPreview(
       metadata: MediaMetadata(title: sourceURL.lastPathComponent), duration: 60,

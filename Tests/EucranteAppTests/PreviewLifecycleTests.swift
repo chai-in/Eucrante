@@ -64,16 +64,7 @@ final class PreviewLifecycleTests: XCTestCase {
     host.frame = NSRect(origin: .zero, size: size)
     host.layoutSubtreeIfNeeded()
     host.displayIfNeeded()
-    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-    host.cacheDisplay(in: host.bounds, to: bitmap)
-    XCTAssertGreaterThan(bitmap.pixelsWide, 0)
-    XCTAssertGreaterThan(bitmap.pixelsHigh, 0)
-    if let directory = ProcessInfo.processInfo.environment["EUCRANTE_UI_SNAPSHOT_DIRECTORY"] {
-      let root = URL(fileURLWithPath: directory, isDirectory: true)
-      try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-      try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-        .write(to: root.appendingPathComponent(name + ".png"))
-    }
+    try checkSnapshot(of: host, name: name)
   }
 
   func testStoppingPreviewWaitsForAllSupersededCookieExportsAndPurgesFiles() async throws {
@@ -149,6 +140,20 @@ final class PreviewLifecycleTests: XCTestCase {
       guard ContinuousClock.now < deadline else { throw PreviewTestError.timeout }
       try await Task.sleep(for: .milliseconds(10))
     }
+  }
+}
+
+@MainActor
+func checkSnapshot(of host: NSView, name: String) throws {
+  let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+  host.cacheDisplay(in: host.bounds, to: bitmap)
+  XCTAssertGreaterThan(bitmap.pixelsWide, 0)
+  XCTAssertGreaterThan(bitmap.pixelsHigh, 0)
+  if let directory = ProcessInfo.processInfo.environment["EUCRANTE_UI_SNAPSHOT_DIRECTORY"] {
+    let root = URL(fileURLWithPath: directory, isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+      .write(to: root.appendingPathComponent(name + ".png"))
   }
 }
 

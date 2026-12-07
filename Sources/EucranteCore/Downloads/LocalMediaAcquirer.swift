@@ -692,6 +692,7 @@ public actor LocalMediaAcquirer: LocalMediaAcquiring, LocalMediaPreviewing {
       "sign in to confirm", "login required", "login is required", "log in to", "sign in to",
       "cookies are no longer valid", "cookies have expired", "authentication required",
       "login_required", "requires authentication", "use --cookies", "pass --cookies",
+      "http error 401:",
     ].contains(where: normalized.contains) {
       return .authenticationRequired
     }

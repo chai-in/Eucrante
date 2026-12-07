@@ -572,6 +572,53 @@ final class EucranteCoreTests: XCTestCase {
     }
   }
 
+  func testBatchPreviewDeliversEachRequestedItemOnceAndRechecksMissingItems() async throws {
+    actor Results {
+      var events: [URL: [Result<MediaPreview, LocalAcquisitionError>]] = [:]
+      func append(_ source: URL, _ result: Result<MediaPreview, LocalAcquisitionError>) {
+        events[source, default: []].append(result)
+      }
+    }
+    let root = temporaryDirectory("EucranteBatchPreview")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = URL(string: "https://example.com/one")!
+    let missing = URL(string: "https://example.com/two")!
+    let login = URL(string: "https://www.youtube.com/watch?v=test")!
+    let document = #"{"metadata":{"title":"Batch title"},"formats":[]}"#
+    let cookie = try SecureCredentialFile.write(Data("fixture".utf8), named: "cookies", to: root)
+    let helper = try executableScript(
+      """
+      #!/bin/sh
+      batch=no
+      has_cookie=no
+      for arg do
+        [ "$arg" = "--ignore-errors" ] && batch=yes
+        [ "$arg" = '\(cookie.path)' ] && has_cookie=yes
+      done
+      [ "$has_cookie" = yes ] || exit 1
+      if [ "$batch" = yes ]; then
+        echo '{"source":"\(first.absoluteString)","document":\(document)}'
+        echo '{"source":"\(first.absoluteString)","document":\(document)}'
+        echo '{"source":"https://example.com/unrequested","document":\(document)}'
+        echo 'ERROR: [youtube] test: Sign in to confirm your age' >&2
+        exit 1
+      fi
+      [ "$arg" = '\(missing.absoluteString)' ] || exit 1
+      echo '{"metadata":{"title":"Individual result"},"formats":[]}'
+      """, named: "preview", in: root)
+    let results = Results()
+    try await acquirer(downloader: helper).previews(
+      sourceURLs: [first, missing, login], cookieFile: cookie,
+      workingDirectory: root.appendingPathComponent("probe")
+    ) { source, result in await results.append(source, result) }
+    let events = await results.events
+    XCTAssertEqual(Set(events.keys), [first, missing, login])
+    XCTAssertTrue(events.values.allSatisfy { $0.count == 1 })
+    XCTAssertEqual(try events[first]?.first?.get().metadata.title, "Batch title")
+    XCTAssertEqual(try events[missing]?.first?.get().metadata.title, "Individual result")
+    XCTAssertEqual(events[login]?.first, .failure(.authenticationRequired))
+  }
+
   func testLocalAcquirerBuildsPreviewFromDownloaderJSON() async throws {
     let root = temporaryDirectory("EucrantePreviewProbeTests")
     defer { try? FileManager.default.removeItem(at: root) }

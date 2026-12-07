@@ -8,6 +8,7 @@ final class SiteDiagnosticsTests: XCTestCase {
       ("Instagram: login required", .authenticationRequired),
       ("Cookies are no longer valid", .authenticationRequired),
       ("Please log in to access this content", .authenticationRequired),
+      ("Unable to download webpage: HTTP Error 401: Unauthorized", .authenticationRequired),
       ("Unsupported URL: https://example.com", .unsupportedSite),
       ("DRM protected", .protectedMedia),
       ("Unable to download webpage: HTTP Error 403: Forbidden", .accessDenied),

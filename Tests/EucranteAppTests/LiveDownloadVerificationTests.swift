@@ -88,7 +88,8 @@ final class LiveDownloadVerificationTests: XCTestCase {
       sourceURL: original.sourceURL, preset: original.preset,
       request: SaveRequest(
         preferences: request.preferences, destination: destination,
-        timeRange: request.timeRange, expectedDuration: request.expectedDuration),
+        timeRange: request.timeRange, expectedDuration: request.expectedDuration,
+        coverStyle: request.coverStyle, removeBlackBars: request.removeBlackBars),
       metadataOverrides: original.metadataOverrides)
     let pipeline = DownloadPipeline(
       acquirer: LocalMediaAcquirer(), processor: LocalMediaProcessor(),
@@ -96,8 +97,15 @@ final class LiveDownloadVerificationTests: XCTestCase {
       workspace: DownloadWorkspace(root: root))
     let result = try await pipeline.run(job, progress: { _ in })
     XCTAssertTrue(FileManager.default.fileExists(atPath: result.media.url.path))
-    XCTAssertNotNil(result.media.output.videoCodec)
-    XCTAssertNotNil(result.media.output.audioCodec)
+    if job.isAudio {
+      XCTAssertNil(result.media.output.videoCodec)
+      XCTAssertNotNil(result.media.output.audioCodec)
+    } else {
+      XCTAssertNotNil(result.media.output.videoCodec)
+      if request.preferences.downloadMode != .mute {
+        XCTAssertNotNil(result.media.output.audioCodec)
+      }
+    }
     XCTAssertGreaterThan(result.media.output.duration, 0)
     print(
       "Verified saved media: \(result.media.output.width ?? 0)x\(result.media.output.height ?? 0), "

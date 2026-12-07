@@ -1,5 +1,7 @@
 @preconcurrency import AVFoundation
+import AppKit
 import EucranteCore
+import WebKit
 import XCTest
 
 @testable import EucranteApp
@@ -64,6 +66,69 @@ final class TrimTimelineTests: XCTestCase {
     XCTAssertNil(model.player)
     XCTAssertFalse(model.playing)
     XCTAssertFalse(model.playbackReady)
+  }
+
+  func testStoryboardFramesRemainUsableWhenPlaybackRequiresSignIn() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let web = root.appendingPathComponent("web")
+    try SecureCredentialFile.prepareDirectory(web)
+    let bitmap = try XCTUnwrap(
+      NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 3,
+        hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0,
+        bitsPerPixel: 0))
+    for x in 0..<8 {
+      var pixel = x < 4 ? [255, 0, 0] : [0, 0, 255]
+      for y in 0..<4 { bitmap.setPixel(&pixel, atX: x, y: y) }
+    }
+    let sheet = web.appendingPathComponent("sheet.png")
+    try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: sheet)
+    let server = try FixtureHTTPServer(directory: web)
+    defer { server.stop() }
+    let media = server.baseURL.appendingPathComponent("private/stream.mp4")
+    let sprite = server.baseURL.appendingPathComponent("sheet.png")
+    let helper = root.appendingPathComponent("timeline")
+    let formats = """
+      [{"url":"\(media.absoluteString)","ext":"mp4","protocol":"http","vcodec":"avc1","acodec":"mp4a"},
+       {"ext":"mhtml","columns":2,"rows":1,"fps":1,"fragments":[{"url":"\(sprite.absoluteString)","duration":2}]}]
+      """.replacingOccurrences(of: "\n", with: "")
+    try Data("#!/bin/sh\necho '\(formats)'\n".utf8).write(to: helper)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+    let resolver = LocalMediaAcquirer(tools: .init(ytDLP: helper, deno: helper, ffmpeg: helper))
+    let model = TrimPreviewModel(
+      session: SiteSessionStore(dataStore: .nonPersistent()),
+      workspace: DownloadWorkspace(root: root), resolver: resolver)
+    defer { model.reset() }
+    var refused: URL?
+    model.onAccessFailure = { url, failure in
+      XCTAssertEqual(failure, .authenticationRequired)
+      refused = url
+    }
+    let source = URL(string: "https://example.test/storyboard")!
+    model.load(source: source, audioOnly: false)
+    try await wait { !model.loading }
+    XCTAssertEqual(refused, source)
+    XCTAssertTrue(model.websiteAttention)
+    XCTAssertNil(model.player)
+    model.showFrames(at: [0, 1])
+    try await wait { model.frames.count == 2 && model.frames.allSatisfy { $0 != nil } }
+    guard model.frames.count == 2 else { return XCTFail("The storyboard strip did not load") }
+    let frames = model.frames
+    func color(_ image: NSImage?) throws -> NSColor {
+      let data = try XCTUnwrap(image?.tiffRepresentation)
+      let representation = try XCTUnwrap(NSBitmapImageRep(data: data))
+      return try XCTUnwrap(representation.colorAt(x: 1, y: 1)?.usingColorSpace(.deviceRGB))
+    }
+    XCTAssertGreaterThan(try color(frames[0]).redComponent, 0.9)
+    XCTAssertGreaterThan(try color(frames[1]).blueComponent, 0.9)
+    // A focused time in the last cell can still use the downloaded sheet.
+    try FileManager.default.removeItem(at: sheet)
+    model.focus(at: 1.5)
+    try await wait { !model.focusLoading }
+    XCTAssertGreaterThan(try color(model.focusedFrame).blueComponent, 0.9)
+    model.focus(at: nil)
+    XCTAssertNil(model.focusedFrame)
   }
 
   private func wait(_ condition: () -> Bool) async throws {

@@ -470,6 +470,93 @@ final class EucranteAppTests: XCTestCase {
   }
 
   @MainActor
+  func testExpiredSessionAfterPreviewReconnectsAndSavesOriginalAudioSelection() async throws {
+    let tools = LocalMediaAcquirer.ToolPaths.discover()
+    guard
+      [tools.ytDLP, tools.deno, tools.ffmpeg].allSatisfy({
+        FileManager.default.isExecutableFile(atPath: $0.path)
+      })
+    else {
+      throw XCTSkip("Install the pinned helpers for the loopback download fixture.")
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let suite = "eucrante.loopback.\(UUID())"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer {
+      defaults.removePersistentDomain(forName: suite)
+      try? FileManager.default.removeItem(at: root)
+    }
+    let web = root.appendingPathComponent("web")
+    let media = web.appendingPathComponent("private")
+    let destination = root.appendingPathComponent("output")
+    try SecureCredentialFile.prepareDirectory(media)
+    try SecureCredentialFile.prepareDirectory(destination)
+    let tone = root.appendingPathComponent("tone.wav")
+    try makeTestTone(at: tone, seconds: 4)
+    let encoded = try await LocalMediaProcessor().process(
+      tone, preset: .appleMusicEfficient,
+      suggestedFilename: "clip.m4a", destination: media)
+    let server = try FixtureHTTPServer(directory: web)
+    defer { server.stop() }
+    let source = server.baseURL.appendingPathComponent("private")
+      .appendingPathComponent(encoded.url.lastPathComponent)
+    let dataStore = WKWebsiteDataStore.nonPersistent()
+    let cookie = try XCTUnwrap(
+      HTTPCookie(properties: [
+        .domain: "127.0.0.1", .path: "/", .name: "fixture", .value: "allowed",
+        .expires: Date.now.addingTimeInterval(300),
+      ]))
+    await dataStore.httpCookieStore.setCookie(cookie)
+    defaults.set(
+      try OutputFolderBookmark.create(for: destination), forKey: "downloads.output-bookmark.v1")
+    let model = AppModel(
+      defaults: defaults, localAcquirer: LocalMediaAcquirer(tools: tools),
+      siteSessionStore: SiteSessionStore(dataStore: dataStore),
+      jobStore: JobStore(fileURL: root.appendingPathComponent("jobs.json")), previewDebounce: .zero)
+    model.sourceText = source.absoluteString
+    try await waitUntil(timeout: .seconds(30)) {
+      model.mediaPreview != nil || model.previewMessage != nil
+    }
+    _ = try XCTUnwrap(model.mediaPreview, model.previewMessage ?? "Preview did not load")
+    try Data().write(to: web.appendingPathComponent("renewed"))
+    model.startTime = "1"
+    model.endTime = "2.5"
+    model.musicMetadataDraft.title = "Edited local clip"
+    await model.submit(preset: .appleMusicBest)
+    try await waitUntil(timeout: .seconds(30)) {
+      model.jobs.first?.state == .completed || model.jobs.first?.state == .failed
+    }
+    let failed = try XCTUnwrap(model.jobs.first)
+    XCTAssertEqual(failed.state, .failed)
+    XCTAssertEqual(failed.errorCode, "authenticationRequired", failed.errorMessage ?? "")
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.path), [])
+    let reconnect = try XCTUnwrap(model.recoverySources[MediaSite(source)])
+    model.openSiteSignIn(reconnect)
+    var renewed = try XCTUnwrap(cookie.properties)
+    renewed[.value] = "renewed"
+    await dataStore.httpCookieStore.setCookie(try XCTUnwrap(HTTPCookie(properties: renewed)))
+    model.selectedPreset = .appleVideoBest
+    model.finishSiteSignIn()
+    try await waitUntil(timeout: .seconds(30)) { model.jobs.first?.state == .completed }
+    let job = try XCTUnwrap(model.jobs.first)
+    XCTAssertEqual(job.id, failed.id)
+    XCTAssertEqual(job.preset, .appleMusicBest)
+    let url = try XCTUnwrap(job.outputURL, job.errorMessage ?? "No published audio")
+    XCTAssertEqual(job.state, .completed)
+    XCTAssertEqual(job.sourceURL, source)
+    XCTAssertEqual(job.request?.timeRange, try MediaTimeRange(start: 1, end: 2.5))
+    let asset = AVURLAsset(url: url)
+    let metadata = try await asset.load(.commonMetadata)
+    let title = try await metadata.first { $0.commonKey == .commonKeyTitle }?.load(.stringValue)
+    XCTAssertEqual(title, "Edited local clip")
+    let file = try AVAudioFile(forReading: url)
+    XCTAssertEqual(Double(file.length) / file.processingFormat.sampleRate, 1.5, accuracy: 0.1)
+    XCTAssertEqual(
+      try FileManager.default.contentsOfDirectory(atPath: destination.path), [url.lastPathComponent]
+    )
+  }
+
+  @MainActor
   func testAppModelMergeTranscodeAndFailurePipelines() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "EucrantePipelineBranchTests-\(UUID().uuidString)", isDirectory: true)
@@ -866,7 +953,7 @@ private actor BlockingAcquirer: LocalMediaAcquiring {
   }
 }
 
-private actor FixtureAcquirer: LocalMediaAcquiring {
+actor FixtureAcquirer: LocalMediaAcquiring {
   func toolStatus() async -> LocalToolStatus {
     LocalToolStatus(
       ready: true,
@@ -1041,12 +1128,12 @@ private final class TestSiteSessionStore: SiteSessionStoring {
   }
 }
 
-private func makeTestTone(at url: URL) throws {
+private func makeTestTone(at url: URL, seconds: Double = 0.25) throws {
   let sampleRate = 44_100.0
   guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2),
     let buffer = AVAudioPCMBuffer(
       pcmFormat: format,
-      frameCapacity: AVAudioFrameCount(sampleRate / 4)
+      frameCapacity: AVAudioFrameCount(sampleRate * seconds)
     )
   else {
     throw CocoaError(.fileWriteUnknown)
