@@ -4,9 +4,9 @@ Eucrante supports two explicit binary paths. Public previews may use a clearly l
 
 ## Architecture policy
 
-`make app` produces a native bundle for the build Mac. The app executable, Deno, and the restricted FFmpeg build are single-architecture; the bundle verifier requires every helper to support the app architecture. The pinned yt-dlp helper is universal. Release filenames declare their architecture, for example `Eucrante-0.1.0-1-macOS-arm64.zip`.
+`make app` produces an Apple silicon (arm64) bundle. The compiler, installer, and bundle verifier reject Intel app builds; Deno and FFmpeg must be arm64-only binaries. The upstream yt-dlp executable remains checksum-verified and unmodified before signing, including its universal launcher and embedded runtime archive. This does not make Eucrante an Intel-compatible app. Release filenames declare arm64, for example `Eucrante-0.1.0-1-macOS-arm64.zip`.
 
-The source and helper installer support Apple Silicon and Intel builds, but the project does not claim a universal artifact until both Deno and FFmpeg slices are assembled and tested together. Release notes must list the architecture of every attached archive.
+Builds require native execution on Apple silicon, outside Rosetta. The app requires macOS 14 or newer. A failed build or bundle audit leaves the previous app bundle in place.
 
 ## Prepare
 
@@ -64,6 +64,8 @@ shasum -a 256 -c Eucrante-0.1.0-1-macOS-arm64.dmg.sha256
 ```
 
 ## Distribution policy
+
+The [Harbor Release workflow](../.github/workflows/harbor-release.yml) prepares a Harbor ZIP, release record, checksums and provenance for an existing tag. A tag push prepares preview assets. A manual dispatch can also create a draft if requested. The workflow does not package Eucrante's required DMG or run native coverage and clean-machine acceptance. Complete those steps through the release process in this document.
 
 GitHub Releases is Eucrante's canonical distribution channel. No tagged release exists yet. With the maintainer's current free Apple developer account, a binary release must use the unnotarized preview path above. It must never imply Apple verification or normal Gatekeeper acceptance.
 

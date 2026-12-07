@@ -61,17 +61,19 @@ final class EucranteAppTests: XCTestCase {
     ]
     let store = JobStore(fileURL: root.appendingPathComponent("jobs.json"))
     try store.save(jobs)
-    let session = TestYouTubeSessionStore(authenticated: true)
+    let session = TestSiteSessionStore(authenticated: true)
     let model = AppModel(
       defaults: defaults,
       localAcquirer: UnavailableAcquirer(),
-      youtubeSessionStore: session,
+      siteSessionStore: session,
       jobStore: store
     )
     try await waitUntil { model.jobs.count == jobs.count }
-    await model.refreshYouTubeSession()
-    model.finishYouTubeSignIn()
-    try await waitUntil { model.statusMessage == "YouTube is signed in and ready." }
+    await model.refreshSiteSession()
+    model.finishSiteSignIn()
+    try await waitUntil {
+      model.statusMessage == "Website closed. Access will be checked when you choose a link."
+    }
     model.sourceText = "https://example.com/media"
     model.musicMetadataDraft.title = "Manual title"
     model.musicMetadataDraft.year = "2026"
@@ -80,18 +82,17 @@ final class EucranteAppTests: XCTestCase {
     render(QueueView(model: model))
     render(SettingsView(model: model))
     render(AppShellView(model: model))
-    render(YouTubeSignInView(model: model))
+    render(SiteSignInView(model: model))
     for job in model.jobs {
       render(JobRow(model: model, job: job))
     }
-    render(EmptyView().eucranteCard())
     _ = Color.eucranteAccent
 
     let previewModel = AppModel(
       defaults: defaults,
       localAcquirer: FixtureAcquirer(),
       localPreviewer: FixturePreviewer(delay: .milliseconds(80)),
-      youtubeSessionStore: TestYouTubeSessionStore(authenticated: false),
+      siteSessionStore: TestSiteSessionStore(authenticated: false),
       jobStore: JobStore(fileURL: root.appendingPathComponent("preview-jobs.json")),
       previewDebounce: .zero
     )
@@ -102,7 +103,7 @@ final class EucranteAppTests: XCTestCase {
     try await waitUntil { previewModel.mediaPreview != nil }
     render(SaveView(model: previewModel))
     previewModel.sourceText = "https://youtube.com/watch?v=fixture"
-    try await waitUntil { previewModel.previewMessage != nil }
+    try await waitUntil { previewModel.mediaPreview != nil }
     render(SaveView(model: previewModel))
   }
 
@@ -112,7 +113,7 @@ final class EucranteAppTests: XCTestCase {
       "EucranteCookieTests-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let dataStore = WKWebsiteDataStore.nonPersistent()
-    let session = YouTubeSessionStore(dataStore: dataStore)
+    let session = SiteSessionStore(dataStore: dataStore)
     let cookie = try XCTUnwrap(
       HTTPCookie(properties: [
         .domain: ".youtube.com",
@@ -130,9 +131,10 @@ final class EucranteAppTests: XCTestCase {
     await setCookie(cookie, in: dataStore)
     await setCookie(unrelated, in: dataStore)
 
-    let authenticated = await session.hasAuthenticatedSession()
+    let authenticated = await session.hasSavedCookies(for: URL(string: "https://youtube.com")!)
     XCTAssertTrue(authenticated)
-    let exportedValue = try await session.exportCookieFile(to: root)
+    let exportedValue = try await session.exportCookieFile(
+      for: URL(string: "https://youtube.com")!, to: root)
     let exported = try XCTUnwrap(exportedValue)
     let text = try String(contentsOf: exported, encoding: .utf8)
     XCTAssertTrue(text.contains("youtube.com"))
@@ -145,9 +147,11 @@ final class EucranteAppTests: XCTestCase {
     ).intValue
     XCTAssertEqual(mode & 0o777, 0o600)
 
-    await session.clear()
-    let authenticatedAfterClear = await session.hasAuthenticatedSession()
-    let exportAfterClear = try await session.exportCookieFile(to: root)
+    await session.clear(for: URL(string: "https://youtube.com")!)
+    let authenticatedAfterClear = await session.hasSavedCookies(
+      for: URL(string: "https://youtube.com")!)
+    let exportAfterClear = try await session.exportCookieFile(
+      for: URL(string: "https://youtube.com")!, to: root)
     XCTAssertFalse(authenticatedAfterClear)
     XCTAssertNil(exportAfterClear)
   }
@@ -194,7 +198,8 @@ final class EucranteAppTests: XCTestCase {
   }
 
   @MainActor
-  func testLinkPreviewDebouncesCancelsStaleResultsAndRequiresYouTubeSession() async throws {
+  func testLinkPreviewDebouncesCancelsStaleResultsAndChecksPublicYouTubeWithoutLogin() async throws
+  {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "EucranteLinkPreviewTests-\(UUID().uuidString)", isDirectory: true)
     let suiteName = "app.eucrante.link-preview.\(UUID().uuidString)"
@@ -208,7 +213,7 @@ final class EucranteAppTests: XCTestCase {
       defaults: defaults,
       localAcquirer: FixtureAcquirer(),
       localPreviewer: previewer,
-      youtubeSessionStore: TestYouTubeSessionStore(authenticated: false),
+      siteSessionStore: TestSiteSessionStore(authenticated: false),
       jobStore: JobStore(fileURL: root.appendingPathComponent("jobs.json")),
       previewDebounce: .milliseconds(5)
     )
@@ -231,10 +236,9 @@ final class EucranteAppTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(resolvedRequestCount, 2)
 
     model.sourceText = "https://youtube.com/watch?v=fixture"
-    try await waitUntil {
-      model.previewMessage?.contains("Sign in to YouTube") == true
-    }
-    XCTAssertNil(model.mediaPreview)
+    try await waitUntil { model.mediaPreview != nil }
+    XCTAssertNil(model.previewMessage)
+    XCTAssertTrue(model.recoverySources.isEmpty)
   }
 
   func testMusicMetadataDraftValidatesNumbersAndBuildsOverrides() throws {
@@ -332,33 +336,35 @@ final class EucranteAppTests: XCTestCase {
     XCTAssertFalse(AppModel.isYouTube(try XCTUnwrap(URL(string: "https://notyoutube.com"))))
   }
 
-  func testEmbeddedSignInNavigationAllowsOnlyRequiredHTTPSDomains() throws {
+  func testEmbeddedSignInNavigationSupportsWebsitesAndBlocksUnsafeSchemes() throws {
     let allowed = [
       "https://youtube.com/account",
       "https://accounts.google.com/signin",
       "https://www.gstatic.com/example",
       "https://lh3.googleusercontent.com/example",
       "https://youtube.googleapis.com/example",
+      "https://instagram.com/accounts/login/",
+      "https://example.com/login",
       "about:blank",
     ]
     for value in allowed {
       XCTAssertTrue(
-        YouTubeNavigationPolicy.allows(try XCTUnwrap(URL(string: value))),
+        SiteNavigationPolicy.allows(try XCTUnwrap(URL(string: value))),
         value
       )
     }
 
     let blocked = [
       "http://youtube.com/account",
-      "https://youtube.com.evil.test/account",
-      "https://google.com.evil.test/signin",
-      "https://example.com/",
+      "https://username:secret@example.com/",
+      "javascript:alert(1)",
+      "about:config",
       "file:///tmp/example",
       "data:text/html,example",
     ]
     for value in blocked {
       XCTAssertFalse(
-        YouTubeNavigationPolicy.allows(try XCTUnwrap(URL(string: value))),
+        SiteNavigationPolicy.allows(try XCTUnwrap(URL(string: value))),
         value
       )
     }
@@ -378,6 +384,7 @@ final class EucranteAppTests: XCTestCase {
     let model = AppModel(
       defaults: defaults,
       localAcquirer: BlockingAcquirer(),
+      siteSessionStore: TestSiteSessionStore(authenticated: false),
       jobStore: store
     )
     for _ in 0..<100 where !model.localToolsReady {
@@ -411,7 +418,8 @@ final class EucranteAppTests: XCTestCase {
     XCTAssertTrue(model.musicMetadataDraft.isEmpty)
     XCTAssertEqual(try store.load().first?.id, job.id)
     model.cancel(job.id)
-    XCTAssertEqual(try store.load().first?.state, .cancelled)
+    XCTAssertEqual(try store.load().first?.state, .cancelling)
+    try await waitUntil { model.jobs.first?.state == .cancelled }
     model.removeFromHistory(job.id)
     XCTAssertTrue(try store.load().isEmpty)
   }
@@ -436,7 +444,7 @@ final class EucranteAppTests: XCTestCase {
     let model = AppModel(
       defaults: defaults,
       localAcquirer: FixtureAcquirer(),
-      youtubeSessionStore: TestYouTubeSessionStore(authenticated: false),
+      siteSessionStore: TestSiteSessionStore(authenticated: false),
       jobStore: store
     )
     try await waitUntil { model.localToolsReady }
@@ -459,6 +467,93 @@ final class EucranteAppTests: XCTestCase {
       try XCTUnwrap(saved.resourceValues(forKeys: [.fileSizeKey]).fileSize), 0)
     XCTAssertEqual(try store.load().first?.state, .completed)
     XCTAssertNil(try store.load().first?.stagingPath)
+  }
+
+  @MainActor
+  func testExpiredSessionAfterPreviewReconnectsAndSavesOriginalAudioSelection() async throws {
+    let tools = LocalMediaAcquirer.ToolPaths.discover()
+    guard
+      [tools.ytDLP, tools.deno, tools.ffmpeg].allSatisfy({
+        FileManager.default.isExecutableFile(atPath: $0.path)
+      })
+    else {
+      throw XCTSkip("Install the pinned helpers for the loopback download fixture.")
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let suite = "eucrante.loopback.\(UUID())"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer {
+      defaults.removePersistentDomain(forName: suite)
+      try? FileManager.default.removeItem(at: root)
+    }
+    let web = root.appendingPathComponent("web")
+    let media = web.appendingPathComponent("private")
+    let destination = root.appendingPathComponent("output")
+    try SecureCredentialFile.prepareDirectory(media)
+    try SecureCredentialFile.prepareDirectory(destination)
+    let tone = root.appendingPathComponent("tone.wav")
+    try makeTestTone(at: tone, seconds: 4)
+    let encoded = try await LocalMediaProcessor().process(
+      tone, preset: .appleMusicEfficient,
+      suggestedFilename: "clip.m4a", destination: media)
+    let server = try FixtureHTTPServer(directory: web)
+    defer { server.stop() }
+    let source = server.baseURL.appendingPathComponent("private")
+      .appendingPathComponent(encoded.url.lastPathComponent)
+    let dataStore = WKWebsiteDataStore.nonPersistent()
+    let cookie = try XCTUnwrap(
+      HTTPCookie(properties: [
+        .domain: "127.0.0.1", .path: "/", .name: "fixture", .value: "allowed",
+        .expires: Date.now.addingTimeInterval(300),
+      ]))
+    await dataStore.httpCookieStore.setCookie(cookie)
+    defaults.set(
+      try OutputFolderBookmark.create(for: destination), forKey: "downloads.output-bookmark.v1")
+    let model = AppModel(
+      defaults: defaults, localAcquirer: LocalMediaAcquirer(tools: tools),
+      siteSessionStore: SiteSessionStore(dataStore: dataStore),
+      jobStore: JobStore(fileURL: root.appendingPathComponent("jobs.json")), previewDebounce: .zero)
+    model.sourceText = source.absoluteString
+    try await waitUntil(timeout: .seconds(30)) {
+      model.mediaPreview != nil || model.previewMessage != nil
+    }
+    _ = try XCTUnwrap(model.mediaPreview, model.previewMessage ?? "Preview did not load")
+    try Data().write(to: web.appendingPathComponent("renewed"))
+    model.startTime = "1"
+    model.endTime = "2.5"
+    model.musicMetadataDraft.title = "Edited local clip"
+    await model.submit(preset: .appleMusicBest)
+    try await waitUntil(timeout: .seconds(30)) {
+      model.jobs.first?.state == .completed || model.jobs.first?.state == .failed
+    }
+    let failed = try XCTUnwrap(model.jobs.first)
+    XCTAssertEqual(failed.state, .failed)
+    XCTAssertEqual(failed.errorCode, "authenticationRequired", failed.errorMessage ?? "")
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.path), [])
+    let reconnect = try XCTUnwrap(model.recoverySources[MediaSite(source)])
+    model.openSiteSignIn(reconnect)
+    var renewed = try XCTUnwrap(cookie.properties)
+    renewed[.value] = "renewed"
+    await dataStore.httpCookieStore.setCookie(try XCTUnwrap(HTTPCookie(properties: renewed)))
+    model.selectedPreset = .appleVideoBest
+    model.finishSiteSignIn()
+    try await waitUntil(timeout: .seconds(30)) { model.jobs.first?.state == .completed }
+    let job = try XCTUnwrap(model.jobs.first)
+    XCTAssertEqual(job.id, failed.id)
+    XCTAssertEqual(job.preset, .appleMusicBest)
+    let url = try XCTUnwrap(job.outputURL, job.errorMessage ?? "No published audio")
+    XCTAssertEqual(job.state, .completed)
+    XCTAssertEqual(job.sourceURL, source)
+    XCTAssertEqual(job.request?.timeRange, try MediaTimeRange(start: 1, end: 2.5))
+    let asset = AVURLAsset(url: url)
+    let metadata = try await asset.load(.commonMetadata)
+    let title = try await metadata.first { $0.commonKey == .commonKeyTitle }?.load(.stringValue)
+    XCTAssertEqual(title, "Edited local clip")
+    let file = try AVAudioFile(forReading: url)
+    XCTAssertEqual(Double(file.length) / file.processingFormat.sampleRate, 1.5, accuracy: 0.1)
+    XCTAssertEqual(
+      try FileManager.default.contentsOfDirectory(atPath: destination.path), [url.lastPathComponent]
+    )
   }
 
   @MainActor
@@ -547,9 +642,31 @@ final class EucranteAppTests: XCTestCase {
         || transcodeModel.jobs.first?.state == .failed
     }
     let transcodeJob = try XCTUnwrap(transcodeModel.jobs.first)
-    XCTAssertEqual(transcodeJob.state, .completed, transcodeJob.errorMessage ?? "")
-    XCTAssertEqual(transcodeJob.mediaDecision, .transcodeHEVC)
-    XCTAssertEqual(transcodeJob.progress, 1)
+    XCTAssertEqual(transcodeJob.state, .failed)
+    XCTAssertTrue(transcodeJob.errorMessage?.contains("HEVC") == true)
+    XCTAssertNil(transcodeJob.outputURL)
+
+    let hevc = try await LocalMediaProcessor().process(
+      video, preset: .appleVideoEfficient, suggestedFilename: "HEVC.mp4",
+      destination: root.appendingPathComponent("hevc-fixture"))
+    let verifiedSuite = "app.eucrante.verified-transcode.\(UUID().uuidString)"
+    defer { UserDefaults.standard.removePersistentDomain(forName: verifiedSuite) }
+    let verifiedModel = try branchModel(
+      root: root.appendingPathComponent("verified-transcode"),
+      acquirer: StaticResultAcquirer(
+        result: .transcode(
+          video: hevc.url, audio: nil, suggestedFilename: "Verified.mp4",
+          duration: hevc.output.duration, quality: .best, metadata: metadata)),
+      suiteName: verifiedSuite, videoTranscoder: AppleVideoTranscoder(executable: script))
+    try await waitUntil { verifiedModel.localToolsReady }
+    verifiedModel.sourceText = "https://example.com/verified-transcode"
+    await verifiedModel.submit(preset: .appleVideoBest)
+    try await waitUntil {
+      verifiedModel.jobs.first?.state == .completed || verifiedModel.jobs.first?.state == .failed
+    }
+    XCTAssertEqual(
+      verifiedModel.jobs.first?.state, .completed, verifiedModel.jobs.first?.errorMessage ?? "")
+    XCTAssertEqual(verifiedModel.jobs.first?.mediaDecision, .transcodeHEVC)
 
     let failureModel = try branchModel(
       root: root.appendingPathComponent("failure", isDirectory: true),
@@ -578,7 +695,8 @@ final class EucranteAppTests: XCTestCase {
     await passthroughModel.submit(preset: .custom)
     try await waitUntil { passthroughModel.jobs.first?.state == .completed }
     XCTAssertEqual(passthroughModel.jobs.first?.mediaDecision, .passthrough)
-    XCTAssertEqual(passthroughModel.jobs.first?.outputURL, video)
+    XCTAssertEqual(passthroughModel.jobs.first?.outputURL?.lastPathComponent, "Original.mp4")
+    XCTAssertNotEqual(passthroughModel.jobs.first?.outputURL, video)
 
     let cancellationModel = try branchModel(
       root: root.appendingPathComponent("cancellation", isDirectory: true),
@@ -621,7 +739,7 @@ final class EucranteAppTests: XCTestCase {
     let model = AppModel(
       defaults: defaults,
       localAcquirer: UnavailableAcquirer(),
-      youtubeSessionStore: TestYouTubeSessionStore(authenticated: false),
+      siteSessionStore: TestSiteSessionStore(authenticated: false),
       jobStore: store
     )
     try await waitUntil { model.jobs.count == 2 }
@@ -635,7 +753,7 @@ final class EucranteAppTests: XCTestCase {
   }
 
   @MainActor
-  func testYouTubeSessionGateRetainsLinkAndSignOutCancelsActiveSave() async throws {
+  func testPublicYouTubeDoesNotRequireLoginAndSignOutCancelsActiveSave() async throws {
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("EucranteAppYouTubeTests-\(UUID().uuidString)", isDirectory: true)
     let suiteName = "app.eucrante.youtube-tests.\(UUID().uuidString)"
@@ -644,11 +762,11 @@ final class EucranteAppTests: XCTestCase {
       defaults.removePersistentDomain(forName: suiteName)
       try? FileManager.default.removeItem(at: root)
     }
-    let session = TestYouTubeSessionStore(authenticated: false)
+    let session = TestSiteSessionStore(authenticated: false)
     let model = AppModel(
       defaults: defaults,
       localAcquirer: BlockingAcquirer(),
-      youtubeSessionStore: session,
+      siteSessionStore: session,
       jobStore: JobStore(fileURL: root.appendingPathComponent("jobs.json"))
     )
     try await waitUntil { model.localToolsReady }
@@ -657,20 +775,18 @@ final class EucranteAppTests: XCTestCase {
 
     await model.submit(preset: .appleVideoBest)
 
-    XCTAssertTrue(model.showingYouTubeSignIn)
-    XCTAssertEqual(model.sourceText, source)
-    XCTAssertTrue(model.jobs.isEmpty)
+    XCTAssertFalse(model.showingSiteSignIn)
+    XCTAssertEqual(model.sourceText, "")
+    XCTAssertEqual(model.jobs.count, 1)
     session.authenticated = true
-    await model.refreshYouTubeSession()
-    XCTAssertTrue(model.youtubeSessionReady)
+    await model.refreshSiteSession()
+    XCTAssertEqual(model.siteStatuses[MediaSite(URL(string: source)!)], .saved)
 
-    model.showingYouTubeSignIn = false
-    await model.submit(preset: .appleVideoBest)
     let jobID = try XCTUnwrap(model.jobs.first?.id)
     try await waitUntil { model.jobs.first?.state == .downloading }
-    await model.signOutOfYouTube()
+    await model.signOut(of: MediaSite(URL(string: "https://youtube.com")!))
 
-    XCTAssertFalse(model.youtubeSessionReady)
+    XCTAssertFalse((model.siteStatuses[MediaSite(URL(string: "https://youtube.com")!)] != nil))
     XCTAssertEqual(session.clearCount, 1)
     XCTAssertEqual(model.jobs.first { $0.id == jobID }?.state, .cancelled)
   }
@@ -702,7 +818,7 @@ final class EucranteAppTests: XCTestCase {
     let model = AppModel(
       defaults: defaults,
       localAcquirer: UnavailableAcquirer(),
-      youtubeSessionStore: TestYouTubeSessionStore(authenticated: false),
+      siteSessionStore: TestSiteSessionStore(authenticated: false),
       jobStore: store
     )
     try await waitUntil { model.jobs.count == 2 }
@@ -725,11 +841,11 @@ final class EucranteAppTests: XCTestCase {
     model.musicMetadataDraft.title = "Temporary"
     model.clearMusicMetadata()
     XCTAssertTrue(model.musicMetadataDraft.isEmpty)
-    model.openYouTubeSignIn()
-    XCTAssertTrue(model.showingYouTubeSignIn)
-    model.finishYouTubeSignIn()
+    model.openSiteSignIn()
+    XCTAssertTrue(model.showingSiteSignIn)
+    model.finishSiteSignIn()
     try await Task.sleep(for: .milliseconds(30))
-    XCTAssertFalse(model.youtubeSessionReady)
+    XCTAssertFalse((model.siteStatuses[MediaSite(URL(string: "https://youtube.com")!)] != nil))
 
     model.handleIncomingURL(
       URL(string: "eucrante://save?url=https%3A%2F%2Fexample.com%2Fshared")!)
@@ -772,6 +888,10 @@ final class EucranteAppTests: XCTestCase {
   private func render<V: View>(_ view: V) {
     let size = NSSize(width: 1_280, height: 800)
     let hostingView = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+    let window = NSWindow(
+      contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .resizable],
+      backing: .buffered, defer: false)
+    window.contentView = hostingView
     hostingView.frame = NSRect(origin: .zero, size: size)
     hostingView.layoutSubtreeIfNeeded()
     hostingView.displayIfNeeded()
@@ -797,7 +917,7 @@ final class EucranteAppTests: XCTestCase {
       defaults: defaults,
       localAcquirer: acquirer,
       videoTranscoder: videoTranscoder,
-      youtubeSessionStore: TestYouTubeSessionStore(authenticated: false),
+      siteSessionStore: TestSiteSessionStore(authenticated: false),
       jobStore: JobStore(fileURL: root.appendingPathComponent("jobs.json"))
     )
   }
@@ -833,7 +953,7 @@ private actor BlockingAcquirer: LocalMediaAcquiring {
   }
 }
 
-private actor FixtureAcquirer: LocalMediaAcquiring {
+actor FixtureAcquirer: LocalMediaAcquiring {
   func toolStatus() async -> LocalToolStatus {
     LocalToolStatus(
       ready: true,
@@ -986,7 +1106,7 @@ private actor FixturePreviewer: LocalMediaPreviewing {
 }
 
 @MainActor
-private final class TestYouTubeSessionStore: YouTubeSessionStoring {
+private final class TestSiteSessionStore: SiteSessionStoring {
   var authenticated: Bool
   private(set) var clearCount = 0
 
@@ -994,22 +1114,26 @@ private final class TestYouTubeSessionStore: YouTubeSessionStoring {
     self.authenticated = authenticated
   }
 
-  func hasAuthenticatedSession() async -> Bool { authenticated }
+  func hasSavedCookies(for source: URL) async -> Bool { authenticated }
 
-  func exportCookieFile(to _: URL) async throws -> URL? { nil }
+  func exportCookieFile(for source: URL, to directory: URL) async throws -> URL? {
+    guard authenticated else { return nil }
+    return try SecureCredentialFile.write(
+      Data("# Test session".utf8), named: ".eucrante-youtube-cookies.txt", to: directory)
+  }
 
-  func clear() async {
+  func clear(for source: URL) async {
     authenticated = false
     clearCount += 1
   }
 }
 
-private func makeTestTone(at url: URL) throws {
+private func makeTestTone(at url: URL, seconds: Double = 0.25) throws {
   let sampleRate = 44_100.0
   guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2),
     let buffer = AVAudioPCMBuffer(
       pcmFormat: format,
-      frameCapacity: AVAudioFrameCount(sampleRate / 4)
+      frameCapacity: AVAudioFrameCount(sampleRate * seconds)
     )
   else {
     throw CocoaError(.fileWriteUnknown)
